@@ -21,6 +21,7 @@ import java.util.Map;
 public class RustPrinter extends Printer {
 
     private final boolean embedded;
+    private final boolean adaExceptions;
 
     /** The template rendering engine. */
     private final TemplateEngine templateEngine =
@@ -35,8 +36,17 @@ public class RustPrinter extends Printer {
     }
 
     public RustPrinter(Path path, boolean embedded) throws IOException, ProxyException {
+        this(path, embedded, false);
+    }
+
+    public RustPrinter(Path path, boolean embedded, boolean adaExceptions)
+            throws IOException, ProxyException {
         super(path);
         this.embedded = embedded;
+        this.adaExceptions = adaExceptions;
+        if (adaExceptions && (embedded || !"ada".equals(proxy.inputLanguage))) {
+            throw new ProxyException("--ada-exceptions requires a desktop Ada proxy");
+        }
         if (embedded) EmbeddedProfile.validate(proxy, context);
     }
 
@@ -44,7 +54,7 @@ public class RustPrinter extends Printer {
     public void generate(Path outputPath, Path runtimeLocation) throws IOException {
         outputPath = outputPath.toAbsolutePath().normalize();
         Files.createDirectories(outputPath);
-        RustAPI api = new RustAPI(context, proxy.name);
+        RustAPI api = new RustAPI(context, proxy.name, adaExceptions);
 
         String runtimeDependency = "";
         if (!embedded) {

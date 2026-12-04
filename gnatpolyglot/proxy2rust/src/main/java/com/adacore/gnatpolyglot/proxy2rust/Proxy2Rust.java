@@ -52,13 +52,22 @@ public class Proxy2Rust implements Callable<Integer> {
             description = "generate a runtime-free no_std crate for scalar C ABI functions")
     boolean embedded;
 
+    @Option(
+            names = {"--ada-exceptions"},
+            description = "return Rust Results for exceptions caught by Ada2Proxy")
+    boolean adaExceptions;
+
     @Override
     public Integer call() throws Exception {
         if (embedded && withRuntime != null) {
             System.err.println("--embedded cannot be combined with --with-runtime");
             return 1;
         }
-        RustPrinter printer = new RustPrinter(proxyFile, embedded);
+        if (embedded && adaExceptions) {
+            System.err.println("--ada-exceptions cannot be combined with --embedded");
+            return 1;
+        }
+        RustPrinter printer = new RustPrinter(proxyFile, embedded, adaExceptions);
 
         try {
             Files.createDirectories(outputPath);

@@ -43,6 +43,11 @@ public class ParameterConverter {
         }
 
         @Override
+        public String boolType(TypeExpr type) {
+            return api.adaExceptions() ? "::std::ffi::c_int::from(" + name + ")" : name;
+        }
+
+        @Override
         public String enumType(TypeExpr type) {
             return RustGenerator.cast(name, "i32");
         }

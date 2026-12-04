@@ -49,6 +49,11 @@ public class ReturnConverter {
         }
 
         @Override
+        public String boolType(TypeExpr type) {
+            return api.adaExceptions() ? rawCall + " != 0" : rawCall;
+        }
+
+        @Override
         public String voidType(TypeExpr type) {
             return rawCall;
         }

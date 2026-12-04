@@ -19,6 +19,9 @@ Drop, Clone, Deref/DerefMut), generated from a Proxy class.
     var cloneAlloc = api.findCloneAlloc(members, classDecl);
     var supportedMembers = api.supportedMethods(members);
     var mutAccessorGetters = api.mutAccessorGetters(supportedMembers);
+    var fallibleClone = api.adaExceptions() && cloneAlloc != null;
+    var tryCloneName = fallibleClone ? api.fallibleCloneName(supportedMembers) : "";
+    var cloneArgs = "self.0.as_ptr() as *const std::ffi::c_void";
 }
 
 <%-- The opaque pointer is pub(crate) so wrappers can be built and unwrapped from other modules
@@ -30,12 +33,8 @@ impl ${className} {
 @for (int allocIdx = 0; allocIdx < regularAllocs.size(); allocIdx++)
 !{ var allocFunc = regularAllocs.get(allocIdx); }
     pub fn ${api.rustConstructorName(allocFunc, allocIdx)}(${api.rustParameters(allocFunc)})
-        -> ${className} {
-        ${className}(unsafe {
-            std::ptr::NonNull::new_unchecked(ffi::${allocFunc.symbol}(
-                ${api.callArguments(allocFunc)}
-            ) as *mut _)
-        })
+        ${api.returnTypeSuffix(className)} {
+        unsafe { ${api.allocationExpr(className, allocFunc, api.callArguments(allocFunc))} }
     }
 
 @endfor
@@ -54,6 +53,13 @@ impl ${className} {
     }
 
 @endfor
+@if (fallibleClone)
+    /// Copy this value through the Ada proxy, reporting any captured exception.
+    pub fn ${tryCloneName}(&self)${api.returnTypeSuffix(className)} {
+        unsafe { ${api.allocationExpr(className, cloneAlloc, cloneArgs)} }
+    }
+
+@endif
 }
 
 @if (members.freeFunction != null)
@@ -68,11 +74,11 @@ impl Drop for ${className} {
 @if (cloneAlloc != null)
 impl Clone for ${className} {
     fn clone(&self) -> ${className} {
-        ${className}(unsafe {
-            std::ptr::NonNull::new_unchecked(ffi::${cloneAlloc.symbol}(
-                self.0.as_ptr() as *const std::ffi::c_void
-            ) as *mut _)
-        })
+    @if (fallibleClone)
+        self.${tryCloneName}().unwrap_or_else(|error| panic!("{error}"))
+    @else
+        unsafe { ${api.allocationExpr(className, cloneAlloc, cloneArgs)} }
+    @endif
     }
 }
 

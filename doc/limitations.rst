@@ -622,8 +622,9 @@ Proxy2Rust
 Exceptions
 ~~~~~~~~~~
 
-Exceptions are not yet bound. There is no mapping from Ada exceptions to a Rust
-``Result`` (or any other error-reporting mechanism) yet.
+Desktop bindings can map Ada2Proxy exceptions to Rust ``Result`` with
+``--ada-exceptions``. See :ref:`rust-ada-exceptions` for supported calls and
+the error API. Embedded bindings use explicit C ABI status values.
 
 Virtual inheritance
 ~~~~~~~~~~~~~~~~~~~
