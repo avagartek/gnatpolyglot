@@ -18,6 +18,7 @@ Welcome to GNATpolyglot's documentation!
    macos
    embedded
    esp32c3
+   stm32
    call_convention
    limitations
 

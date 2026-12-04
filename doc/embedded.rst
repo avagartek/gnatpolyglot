@@ -13,6 +13,12 @@ the **original ESP32/WROOM** (``xtensa-esp32-none-elf``) and **ESP32-C3**
 default) or ``--chip esp32c3``. See :ref:`esp32c3` for the RISC-V toolchain and
 build commands; the Xtensa setup is described below.
 
+The same generator profile also supports the **STM32F405RG** (Cortex-M4F)
+and **STM32H743VI** (Cortex-M7) through ``examples/stm32``, using
+``thumbv7em-none-eabihf`` and a hard-float Arm GNAT compiler. See
+:ref:`stm32` for the runtime selection, startup, memory layouts, and debugger
+test procedure.
+
 The generator accepts free functions using fixed-width integers through 64
 bits, 32/64-bit floating-point values, booleans, characters, void returns, and
 scalar reference parameters. It rejects classes/records, enumerations,
@@ -33,18 +39,19 @@ exception and allocation support. This first embedded path uses a reviewed
 Ada2Proxy scanner/runtime or general embedded support for rich Ada APIs.
 
 Validation passed host execution of the generated wrappers on Apple Silicon
-and cross-linked complete ESP32/WROOM and ESP32-C3 firmware. The original
-ESP32-D0WD-V3 revision 3.1 with 4 MB flash passed three clean startups and
-300 repeated serial self-tests per tested feature-branch revision. The record at
+and cross-linked complete firmware for ESP32/WROOM, ESP32-C3, STM32F405RG, and
+STM32H743VI. STM32 board execution is pending. The original ESP32-D0WD-V3
+revision 3.1 with 4 MB flash passed three clean startups and 300 repeated
+serial self-tests per tested feature-branch revision. The record at
 ``examples/esp32/validation/esp32-d0wd-v3.json`` identifies the tested source
 and image hashes and records observed upload/serial limitations. ESP32-C3
 QFN32 revision 0.4 with 4 MB embedded flash also passed three clean startups
 and 300 repeated tests using its native USB console; see
 ``examples/esp32/validation/esp32c3-qfn32.json`` and :ref:`esp32c3`.
-These records identify the exact source/image hashes before integration into
-``main``. They do not establish timing, stack bounds, or general embedded API
-support. ESP32-S2, ESP32-S3, other RISC-V ESP32 variants, and Intel macOS hosts
-require separate work or validation.
+These records identify the exact source and image hashes before integration
+into ``main``. Timing, stack bounds, and broader embedded APIs require separate
+validation. Other STM32 cores, ESP32-S2, ESP32-S3, other RISC-V ESP32 variants,
+and Intel macOS hosts require separate work or validation.
 
 Tools
 -----
