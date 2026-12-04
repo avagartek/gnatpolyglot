@@ -26,6 +26,16 @@ Template file to generate the root lib.rs for a Rust binding crate.
 // namespaces: a `use <crate>::ada::arrays::PolyglotArray;` then needs no further mention of Ada.
 pub use gnatpolyglot_runtime::ada;
 @endif
+@if (api.adaExceptions())
+
+// Match the IDs emitted by the Ada2Proxy exception handler for this proxy.
+#[allow(dead_code)]
+const __GNATPOLYGLOT_ADA_EXCEPTIONS: &[(::std::ffi::c_int, &str)] = &[
+@for (var exception : api.exceptionDeclarations(userModules))
+    (${exception.enumValue}, "${api.adaExceptionName(exception)}"),
+@endfor
+];
+@endif
 
 @for (var module : userModules)
 pub mod ${api.rustModuleName(module)};

@@ -53,6 +53,11 @@ It must be provided with at least a proxy file and an output path:
    ``--with-runtime``. See :ref:`embedded` for the ESP32 and STM32 Cortex-M
    build paths.
 
+* ``--ada-exceptions``
+
+   Return Ada exceptions as Rust errors in desktop bindings generated from
+   Ada2Proxy output. See :ref:`rust-ada-exceptions` for the generated API.
+
 Modules
 -------
 
@@ -88,6 +93,59 @@ Parameters and return values
   ``self`` receiver and is dropped from the argument list.
 * Returned class values follow the ownership rules described under
   `Ownership`_.
+
+.. _rust-ada-exceptions:
+
+Ada exceptions
+~~~~~~~~~~~~~~
+
+Generate the bindings with the Ada runtime and ``--ada-exceptions``:
+
+.. code:: sh
+
+   gnatpolyglot proxy2rust proxy.json -o rust-bindings --ada-exceptions
+
+The flag requires Ada2Proxy's exception handlers and the GNATpolyglot Ada
+runtime. It is incompatible with ``--embedded``. When reusing a runtime
+directory, update the runtime to the generator's version.
+
+With this option, generated functions, methods, constructors, and field
+accessors return ``Result<T, AdaException>``. Procedures return
+``Result<(), AdaException>``. The Rust wrapper checks the current thread's
+exception record before converting the return value. It copies the message
+into Rust and releases the saved Ada occurrence.
+
+The Rust error implements ``std::error::Error``. Its ``kind()`` reports
+``ConstraintError``, ``ProgramError``, ``StorageError``, or ``TaskingError``
+for predefined exceptions, ``Declared(name)`` for exceptions named in the
+proxy, and ``Unknown`` for unidentified exceptions. Declared names are
+qualified and uppercase, such as ``TEST.BAD_INPUT``. Use ``message()`` to read
+the Ada text. The numeric ``id()`` for a declared exception is specific to
+the proxy build.
+
+.. code:: rust
+
+   use test::ada::exceptions::AdaExceptionKind;
+   use test::test as pkg;
+
+   match pkg::read_value() {
+       Ok(value) => println!("{value}"),
+       Err(error) => match error.kind() {
+           AdaExceptionKind::Declared("TEST.BAD_INPUT") => {
+               eprintln!("Invalid input: {}", error.message());
+           }
+           _ => eprintln!("{error}"),
+       },
+   }
+
+For classes with a copy constructor, use ``try_clone()`` to receive a
+``Result``. If the class already has a method with that name, the generated
+copy method gets a numeric suffix. Rust's ``Clone::clone`` panics if the copy
+raises. Other implicit operations such as ``Drop`` and the standalone array
+and string runtime helpers are outside this mapping. If Ada modifies an
+argument or other state before raising, those changes persist.
+
+Omitting the option preserves the existing generated function signatures.
 
 Types
 -----

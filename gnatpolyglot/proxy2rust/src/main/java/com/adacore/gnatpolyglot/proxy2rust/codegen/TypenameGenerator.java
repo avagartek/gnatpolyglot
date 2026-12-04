@@ -260,6 +260,13 @@ public class TypenameGenerator {
         }
 
         @Override
+        public String boolType(TypeExpr type) {
+            // Ada2Proxy passes by-value booleans as C ints. Explicit C exports
+            // using the existing profiles may use C bool instead.
+            return api.adaExceptions() ? "::std::ffi::c_int" : nativeTypename(type);
+        }
+
+        @Override
         public String enumType(TypeExpr type) {
             return "i32";
         }

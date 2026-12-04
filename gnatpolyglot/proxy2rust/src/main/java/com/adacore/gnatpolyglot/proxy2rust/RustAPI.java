@@ -10,6 +10,7 @@ import com.adacore.gnatpolyglot.NativeType;
 import com.adacore.gnatpolyglot.NativeType.NativeTypeDecl;
 import com.adacore.gnatpolyglot.proxy.ClassDecl;
 import com.adacore.gnatpolyglot.proxy.EnumerationDecl;
+import com.adacore.gnatpolyglot.proxy.ExceptionDecl;
 import com.adacore.gnatpolyglot.proxy.FullyQualifiedName;
 import com.adacore.gnatpolyglot.proxy.FunctionDecl;
 import com.adacore.gnatpolyglot.proxy.FunctionTypeExpr;
@@ -30,8 +31,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 public class RustAPI extends LanguageAPI {
@@ -40,13 +43,40 @@ public class RustAPI extends LanguageAPI {
 
     private Name projectName;
 
+    private final boolean adaExceptions;
+
     private final TypenameGenerator typenameGenerator = new TypenameGenerator(this);
     private final ParameterConverter parameterConverter = new ParameterConverter(this);
     private final ReturnConverter returnConverter = new ReturnConverter(this);
 
     public RustAPI(ProxyContext context, Name projectName) {
+        this(context, projectName, false);
+    }
+
+    public RustAPI(ProxyContext context, Name projectName, boolean adaExceptions) {
         this.context = context;
         this.projectName = projectName;
+        this.adaExceptions = adaExceptions;
+    }
+
+    public boolean adaExceptions() {
+        return adaExceptions;
+    }
+
+    /** Collect the exception IDs used by Ada2Proxy, independent of the Rust module names. */
+    public List<ExceptionDecl> exceptionDeclarations(List<Module> modules) {
+        return modules.stream()
+                .flatMap(module -> module.declarations.stream())
+                .filter(ExceptionDecl.class::isInstance)
+                .map(ExceptionDecl.class::cast)
+                .toList();
+    }
+
+    public String adaExceptionName(ExceptionDecl exception) {
+        return exception.name.names.stream()
+                .map(Name::toLower)
+                .collect(Collectors.joining("."))
+                .toUpperCase(Locale.ROOT);
     }
 
     public Name getProjectName() {
@@ -188,6 +218,7 @@ public class RustAPI extends LanguageAPI {
         if (typeExpr.isArray()) return isSupportedArrayElement(typeExpr.elementType());
         if (typeExpr.isName()) {
             var typeDecl = context.getTypeDecl(typeExpr.getName());
+            if (typeDecl instanceof ExceptionDecl) return false;
             if (typeDecl instanceof ClassDecl classDecl) {
                 return classDecl.inheritability != ClassDecl.Inheritability.VIRTUAL;
             }
@@ -390,10 +421,20 @@ public class RustAPI extends LanguageAPI {
         return assignNames(functions);
     }
 
-    /** Return the Rust return-type suffix for the safe wrapper (e.g. " -> Pair" or ""). */
+    /** Return the Rust return-type suffix for the safe wrapper. */
     public String rustReturnTypeSuffix(FunctionDecl functionDecl) {
-        if (returnsVoid(functionDecl.type)) return "";
-        return " -> " + rustReturnType(functionDecl.type.returnType, functionDecl.type.returnOwner);
+        if (!adaExceptions && returnsVoid(functionDecl.type)) return "";
+        return returnTypeSuffix(
+                rustReturnType(functionDecl.type.returnType, functionDecl.type.returnOwner));
+    }
+
+    public String returnTypeSuffix(String type) {
+        if (!adaExceptions) return " -> " + type;
+        return " -> ::std::result::Result<"
+                + type
+                + ", "
+                + RustGenerator.runtimePath("ada::exceptions::AdaException")
+                + ">";
     }
 
     /** Return the Rust return-type suffix for the FFI declaration. */
@@ -443,7 +484,22 @@ public class RustAPI extends LanguageAPI {
     /** Return the full expression for a free function's FFI call, including return conversion. */
     public String ffiCallExpr(FunctionDecl func) {
         var rawCall = RustGenerator.ffiCall(func.symbol, callArguments(func));
-        return returnConverter.wrapReturn(rawCall, func.type.returnType, func.type.returnOwner);
+        return callAndConvert(
+                rawCall,
+                value ->
+                        returnConverter.wrapReturn(
+                                value, func.type.returnType, func.type.returnOwner));
+    }
+
+    /** Check the raw ABI result before any dereference, enum conversion, or ownership transfer. */
+    private String callAndConvert(String rawCall, UnaryOperator<String> convert) {
+        if (!adaExceptions) return convert.apply(rawCall);
+        var checkedCall =
+                RustGenerator.runtimePath("ada::exceptions::capture")
+                        + "(|| "
+                        + rawCall
+                        + ", crate::__GNATPOLYGLOT_ADA_EXCEPTIONS)?";
+        return "::std::result::Result::Ok(" + convert.apply(checkedCall) + ")";
     }
 
     // ===== Class (impl) helpers =====
@@ -488,7 +544,11 @@ public class RustAPI extends LanguageAPI {
     /** Return the full expression for a member function's FFI call, including return conversion. */
     public String memberFfiCallExpr(FunctionDecl func) {
         var rawCall = RustGenerator.ffiCall(func.symbol, memberCallArguments(func));
-        return returnConverter.wrapReturn(rawCall, func.type.returnType, func.type.returnOwner);
+        return callAndConvert(
+                rawCall,
+                value ->
+                        returnConverter.wrapReturn(
+                                value, func.type.returnType, func.type.returnOwner));
     }
 
     // ===== Mutable field accessors =====
@@ -520,13 +580,32 @@ public class RustAPI extends LanguageAPI {
     /** Return-type suffix of a {@code _mut} accessor, e.g. {@code " -> &mut i32"}. */
     public String mutAccessorReturnTypeSuffix(FunctionDecl getter) {
         var pointee = rustParamType(getter.type.returnType.referencedType());
-        return " -> " + RustGenerator.reference(false, pointee);
+        return returnTypeSuffix(RustGenerator.reference(false, pointee));
     }
 
     /** Body expression of a {@code _mut} accessor: a {@code &mut} reference into the field. */
     public String mutAccessorExpr(FunctionDecl getter) {
         var rawCall = RustGenerator.ffiCall(getter.symbol, memberCallArguments(getter));
-        return returnConverter.mutAccessorExpr(rawCall, getter.type.returnType.referencedType());
+        return callAndConvert(
+                rawCall,
+                value ->
+                        returnConverter.mutAccessorExpr(
+                                value, getter.type.returnType.referencedType()));
+    }
+
+    /** Build the owned wrapper only after Ada has successfully allocated the record. */
+    public String allocationExpr(String className, FunctionDecl alloc, String arguments) {
+        return callAndConvert(
+                RustGenerator.ffiCall(alloc.symbol, arguments),
+                value -> RustGenerator.wrapPointer(className, value));
+    }
+
+    /** Avoid hiding an actual Ada method named Try_Clone. */
+    public String fallibleCloneName(List<FunctionDecl> methods) {
+        var used = methods.stream().map(this::rustFunctionName).collect(Collectors.toSet());
+        var candidate = "try_clone";
+        for (int suffix = 1; used.contains(candidate); suffix++) candidate = "try_clone_" + suffix;
+        return candidate;
     }
 
     /**
@@ -574,18 +653,18 @@ public class RustAPI extends LanguageAPI {
     /**
      * Return the functions in a module that need an FFI declaration, excluding shadow_alloc
      * functions whose actual C signature has implicit extra parameters not present in the proxy IR.
-     * Every other type is renderable in the FFI layer — arrays and strings as {@code array_data},
-     * pointers and classes as {@code c_void} — so shadow_alloc is the only filter. The FFI layer is
-     * broader than the safe API, so it keeps the class lifecycle functions (free/clone/alloc) that
-     * the safe API never exposes directly but that the generated {@code Drop}/{@code
-     * Clone}/constructor code still calls. A function with no safe wrapper just leaves an unused
-     * (dead-code-allowed) FFI declaration.
+     * Exception allocators are also excluded: Rust can receive an exception as an error without
+     * constructing Ada exception occurrences. The FFI layer is broader than the safe API, so it
+     * keeps the class lifecycle functions (free/clone/alloc) that the safe API never exposes
+     * directly but that the generated {@code Drop}/{@code Clone}/constructor code still calls. A
+     * function with no safe wrapper just leaves an unused (dead-code-allowed) FFI declaration.
      */
     public List<FunctionDecl> allFfiFunctions(Module module) {
         return module.declarations.stream()
                 .filter(FunctionDecl.class::isInstance)
                 .map(FunctionDecl.class::cast)
                 .filter(f -> f.role == null || f.role.kind != Role.RoleKind.SHADOW_ALLOC)
+                .filter(f -> !context.isException(f.type.returnType))
                 .collect(Collectors.toList());
     }
 
