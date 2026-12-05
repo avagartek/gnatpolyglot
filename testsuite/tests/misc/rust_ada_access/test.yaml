@@ -1,0 +1,4 @@
+driver: python
+
+control:
+  - [SKIP, "env.build.platform not in ('aarch64-darwin', 'x86_64-linux', 'x86_64-windows64')", "Requires a supported desktop Rust backend"]

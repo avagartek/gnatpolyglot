@@ -39,6 +39,11 @@ public interface RustTypeWorker<T> extends TypeWorker<T> {
     }
 
     @Override
+    default T pointerType(TypeExpr type) {
+        throw new UnsupportedOperationException("Access value is unsupported in this position");
+    }
+
+    @Override
     default T functionType(TypeExpr type) {
         throw new UnsupportedOperationException("Function type not yet supported in proxy2rust");
     }

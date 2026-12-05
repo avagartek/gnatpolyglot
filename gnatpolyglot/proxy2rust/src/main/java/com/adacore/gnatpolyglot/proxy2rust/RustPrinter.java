@@ -55,6 +55,7 @@ public class RustPrinter extends Printer {
         outputPath = outputPath.toAbsolutePath().normalize();
         Files.createDirectories(outputPath);
         RustAPI api = new RustAPI(context, proxy.name, adaExceptions);
+        api.collectAccessTargets(proxy.modules);
 
         String runtimeDependency = "";
         if (!embedded) {

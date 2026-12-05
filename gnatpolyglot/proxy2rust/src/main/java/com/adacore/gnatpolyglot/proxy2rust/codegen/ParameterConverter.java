@@ -5,8 +5,11 @@
 
 package com.adacore.gnatpolyglot.proxy2rust.codegen;
 
+import com.adacore.gnatpolyglot.proxy.FunctionDecl;
+import com.adacore.gnatpolyglot.proxy.Owner;
 import com.adacore.gnatpolyglot.proxy.Parameter;
 import com.adacore.gnatpolyglot.proxy.ProxyContext;
+import com.adacore.gnatpolyglot.proxy.Role.RoleKind;
 import com.adacore.gnatpolyglot.proxy.TypeExpr;
 import com.adacore.gnatpolyglot.proxy2rust.RustAPI;
 
@@ -20,8 +23,48 @@ public class ParameterConverter {
     }
 
     /** Return the FFI call argument expression for the given parameter. */
-    public String callArg(Parameter p) {
-        return new CallArgWorker(p.name.toLower()).apply(p.type);
+    public String callArg(FunctionDecl function, Parameter p) {
+        if (api.accessPointer(p.type) != null) {
+            if (p.type.isReference()) {
+                return (p.type.isConst() ? "&" : "&mut ") + accessBuffer(p);
+            }
+            return rawAccessArg(function, p);
+        }
+        return new CallArgWorker(api.rustParameterName(p.name)).apply(p.type);
+    }
+
+    public String accessBuffer(Parameter p) {
+        return "__gnatpolyglot_access_" + p.name.toLower();
+    }
+
+    public String rawAccessArg(FunctionDecl function, Parameter p) {
+        var pointer = api.accessPointer(p.type);
+        var name = api.rustParameterName(p.name);
+        var optional =
+                p.type.isReference()
+                        ? name + ".as_ref()"
+                        : pointer.isNonNull ? "::std::option::Option::Some(" + name + ")" : name;
+        var minimum =
+                switch (p.transfer.required_owner) {
+                    case ANY -> Owner.UNKNOWN;
+                    case USER -> Owner.USER;
+                    case LIBRARY -> Owner.LIBRARY;
+                };
+        // Proxy IR written by Ada2Proxy can mark a pointer field initializer or
+        // setter ANY/USER even though it stores the access value in Ada.
+        if (function.role != null
+                && (function.role.kind == RoleKind.ALLOC
+                        || function.role.kind == RoleKind.SETTER)) {
+            minimum = Owner.LIBRARY;
+        }
+        return RustGenerator.runtimePath("ada::access::AdaAccess::raw_for_call")
+                + "("
+                + optional
+                + ", "
+                + api.accessOwner(minimum)
+                + ", "
+                + !pointer.isConst
+                + ")";
     }
 
     private class CallArgWorker implements RustTypeWorker<String> {
@@ -66,11 +109,6 @@ public class ParameterConverter {
         // the reference worker in refType below, not directly here.
 
         @Override
-        public String pointerType(TypeExpr type) {
-            return RustGenerator.cast(RustGenerator.asPtr(name), RustGenerator.cVoidPtr(false));
-        }
-
-        @Override
         public String refType(TypeExpr refType) {
             return new RustTypeWorker.SubreferenceTypeWorker<String>() {
 
@@ -106,12 +144,6 @@ public class ParameterConverter {
                 @Override
                 public String arrayType(TypeExpr type) {
                     return name + ".raw()";
-                }
-
-                @Override
-                public String pointerType(TypeExpr type) {
-                    throw new UnsupportedOperationException(
-                            "Pointer inside reference not supported");
                 }
             }.apply(refType.referencedType());
         }

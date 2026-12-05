@@ -7,6 +7,7 @@
 //! path carries the input language. Mirrors the C++ `gnatpolyglot::ada::arrays`
 //! and `gnatpolyglot::ada::strings` namespaces.
 
+pub mod access;
 pub mod arrays;
 pub mod exceptions;
 pub mod strings;

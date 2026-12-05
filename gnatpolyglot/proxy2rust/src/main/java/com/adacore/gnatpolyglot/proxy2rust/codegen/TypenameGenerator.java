@@ -9,6 +9,7 @@ import com.adacore.gnatpolyglot.NativeType.NativeTypeDecl;
 import com.adacore.gnatpolyglot.proxy.ClassDecl;
 import com.adacore.gnatpolyglot.proxy.EnumerationDecl;
 import com.adacore.gnatpolyglot.proxy.Owner;
+import com.adacore.gnatpolyglot.proxy.PointerTypeExpr;
 import com.adacore.gnatpolyglot.proxy.ProxyContext;
 import com.adacore.gnatpolyglot.proxy.TypeDecl;
 import com.adacore.gnatpolyglot.proxy.TypeExpr;
@@ -71,6 +72,19 @@ public class TypenameGenerator {
                 + ">";
     }
 
+    private String accessTypename(TypeExpr type, String lifetime) {
+        return RustGenerator.runtimePath("ada::access::AdaAccess")
+                + "<"
+                + lifetime
+                + ", "
+                + safeReturnTypename(type.pointedType(), Owner.USER)
+                + ">";
+    }
+
+    private String option(String inner) {
+        return "::std::option::Option<" + inner + ">";
+    }
+
     // ===== Worker: inner type of a reference (no & prefix) =====
 
     private class SubreferenceTypenameWorker
@@ -116,7 +130,8 @@ public class TypenameGenerator {
 
         @Override
         public String pointerType(TypeExpr type) {
-            throw new UnsupportedOperationException("Pointer inside reference not supported");
+            // The caller can supply an empty slot for an Ada out parameter.
+            return option(accessTypename(type, "'_"));
         }
     }
 
@@ -154,7 +169,8 @@ public class TypenameGenerator {
 
         @Override
         public String pointerType(TypeExpr type) {
-            throw new UnsupportedOperationException("Raw pointer in safe param type position");
+            var reference = "&" + accessTypename(type, "'_");
+            return ((PointerTypeExpr) type).isNonNull ? reference : option(reference);
         }
 
         @Override
@@ -224,7 +240,8 @@ public class TypenameGenerator {
 
         @Override
         public String pointerType(TypeExpr type) {
-            throw new UnsupportedOperationException("Raw pointer in safe return type position");
+            var access = accessTypename(type, "'static");
+            return ((PointerTypeExpr) type).isNonNull ? access : option(access);
         }
 
         @Override
@@ -292,6 +309,9 @@ public class TypenameGenerator {
 
         @Override
         public String pointerType(TypeExpr type) {
+            if (api.getContext().isStringOrArray(type.pointedType())) {
+                return arrayType(type);
+            }
             return RustGenerator.cVoidPtr(false);
         }
 
@@ -335,7 +355,7 @@ public class TypenameGenerator {
 
                 @Override
                 public String pointerType(TypeExpr type) {
-                    return pointerPrefix() + RustGenerator.cVoidPtr(false);
+                    return pointerPrefix() + FfiTypenameWorker.this.pointerType(type);
                 }
             }.apply(refType.referencedType());
         }

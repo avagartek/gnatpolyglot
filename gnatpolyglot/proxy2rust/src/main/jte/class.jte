@@ -31,18 +31,28 @@ pub struct ${className}(pub(crate) std::ptr::NonNull<std::ffi::c_void>);
 
 impl ${className} {
 @for (int allocIdx = 0; allocIdx < regularAllocs.size(); allocIdx++)
-!{ var allocFunc = regularAllocs.get(allocIdx); }
-    pub fn ${api.rustConstructorName(allocFunc, allocIdx)}(${api.rustParameters(allocFunc)})
+!{
+    var allocFunc = regularAllocs.get(allocIdx);
+    var takesAccess = api.hasAccessParameters(allocFunc);
+}
+@if (takesAccess)
+    ${api.accessSafetyDoc(1)}
+@endif
+    pub ${takesAccess ? "unsafe " : ""}fn ${api.rustConstructorName(allocFunc, allocIdx)}(${api.rustParameters(allocFunc)})
         ${api.returnTypeSuffix(className)} {
-        unsafe { ${api.allocationExpr(className, allocFunc, api.callArguments(allocFunc))} }
+        ${api.unsafeBody(api.allocationExpr(className, allocFunc, api.callArguments(allocFunc)), 2)}
     }
 
 @endfor
 
 @for (var memberFunc : supportedMembers)
-    pub fn ${api.rustFunctionName(memberFunc)}(${api.methodSignatureParams(memberFunc)})
+!{ var takesAccess = api.hasAccessParameters(memberFunc); }
+@if (takesAccess)
+    ${api.accessSafetyDoc(1)}
+@endif
+    pub ${takesAccess ? "unsafe " : ""}fn ${api.rustFunctionName(memberFunc)}(${api.methodSignatureParams(memberFunc)})
         ${api.rustReturnTypeSuffix(memberFunc)} {
-        unsafe { ${api.memberFfiCallExpr(memberFunc)} }
+        ${api.unsafeBody(api.memberFfiCallExpr(memberFunc), 2)}
     }
 
 @endfor
@@ -62,6 +72,20 @@ impl ${className} {
 @endif
 }
 
+@if (api.isAccessTarget(classDecl))
+unsafe impl gnatpolyglot_runtime::ada::access::AccessTarget for ${className} {
+    type Raw = *mut ::std::ffi::c_void;
+
+    fn access_raw(&self) -> Self::Raw {
+        self.0.as_ptr()
+    }
+
+    unsafe fn from_access_raw(raw: Self::Raw) -> Self {
+        Self(::std::ptr::NonNull::new(raw).expect("null Ada record address"))
+    }
+}
+
+@endif
 @if (members.freeFunction != null)
 impl Drop for ${className} {
     fn drop(&mut self) {

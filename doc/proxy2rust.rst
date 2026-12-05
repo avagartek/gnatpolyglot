@@ -334,6 +334,62 @@ Whether a wrapper frees its underlying object is governed by two things:
   underlying object (a non-owning *view* into the object). Otherwise an
   owned wrapper is returned, which runs its ``Drop`` (if any) at end of scope.
 
+.. _rust-ada-access:
+
+Ada access values
+~~~~~~~~~~~~~~~~~
+
+Desktop bindings represent access to concrete, non-polymorphic records,
+supported arrays, and strings as ``AdaAccess<'a, T>``. A nullable value is
+``Option<AdaAccess<'a, T>>`` and ``None`` maps to Ada null. An access-to-constant
+value permits reading its target. The generator checks writability and the
+proxy's minimum ownership requirement before passing a non-null value to Ada.
+
+Access parameters are passed by reference to the handle. An ``out`` or
+``in out`` access parameter takes ``&mut Option<AdaAccess<'_, T>>``. An
+``out`` slot can start as ``None``. On writeback, a slot that still designates
+the same allocation keeps its owner. A replacement is treated as Ada-owned.
+
+``AdaAccess::owned(value)`` takes an owned Rust wrapper. The access handle then
+runs its cleanup on drop. ``into_owned()`` recovers the wrapper when Rust
+owns a writable target. ``borrow()`` and ``borrow_mut()`` tie a temporary
+access handle to an existing Rust wrapper for calls that finish using the
+borrowed target before returning.
+
+Ada2Proxy commonly marks access parameters as library-owned because Ada may
+keep them. Call ``into_library_owned()`` on an owned handle before handing
+it to such a function. The Ada library is then responsible for releasing the
+allocation. The handoff stays in effect if Ada raises an exception. Dropping
+handles with library, static, unknown, or borrowed ownership leaves the
+designated allocation in place.
+
+Calls taking access arguments are ``unsafe`` because Ada may deallocate a
+designated object or hold aliases that Rust cannot track. To inspect an Ada
+target through its regular Rust wrapper, use ``with_ref()`` or ``with_mut()``
+within an unsafe scope where the target's liveness and aliasing are known.
+The handle lifetime tracks Rust-side borrowing. An Ada-owned return may be
+invalidated by the library independently of that lifetime.
+
+For example, with ``--ada-exceptions`` and an Ada package that owns a registered
+item:
+
+.. code:: rust
+
+   use test::ada::access::AdaAccess;
+   use test::test as pkg;
+
+   let item = AdaAccess::owned(pkg::Item::new(12)?).into_library_owned();
+   // Ada accepts ownership and manages the item's lifetime.
+   unsafe { pkg::register(Some(&item))? };
+
+   if let Some(current) = pkg::registered_item()? {
+       // No Ada call has invalidated the registered item.
+       let count = unsafe { current.with_ref(|value| value.count()) }?;
+       println!("{count}");
+   }
+
+Regenerate with the matching Rust runtime when reusing an earlier installation.
+
 Inheritance
 ~~~~~~~~~~~
 

@@ -12,6 +12,10 @@ Template fragment: a single free Rust function.
 @if (func.doc != null && !func.doc.isBlank())
 ${api.formatDoc(func.doc, 0)}
 @endif
-pub fn ${api.rustFunctionName(func)}(${api.rustParameters(func)})${api.rustReturnTypeSuffix(func)} {
-    unsafe { ${api.ffiCallExpr(func)} }
+!{ var takesAccess = api.hasAccessParameters(func); }
+@if (takesAccess)
+${api.accessSafetyDoc(0)}
+@endif
+pub ${takesAccess ? "unsafe " : ""}fn ${api.rustFunctionName(func)}(${api.rustParameters(func)})${api.rustReturnTypeSuffix(func)} {
+    ${api.unsafeBody(api.ffiCallExpr(func), 1)}
 }

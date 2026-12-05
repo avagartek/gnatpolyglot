@@ -7,6 +7,7 @@ package com.adacore.gnatpolyglot.proxy2rust.codegen;
 
 import com.adacore.gnatpolyglot.proxy.EnumerationDecl;
 import com.adacore.gnatpolyglot.proxy.Owner;
+import com.adacore.gnatpolyglot.proxy.PointerTypeExpr;
 import com.adacore.gnatpolyglot.proxy.ProxyContext;
 import com.adacore.gnatpolyglot.proxy.TypeExpr;
 import com.adacore.gnatpolyglot.proxy2rust.RustAPI;
@@ -99,7 +100,18 @@ public class ReturnConverter {
 
         @Override
         public String pointerType(TypeExpr type) {
-            throw new UnsupportedOperationException("Raw pointer return type not yet supported");
+            var access =
+                    RustGenerator.runtimePath("ada::access::AdaAccess::from_raw")
+                            + "("
+                            + rawCall
+                            + ", "
+                            + api.accessOwner(owner)
+                            + ", "
+                            + !type.isConst()
+                            + ")";
+            return ((PointerTypeExpr) type).isNonNull
+                    ? access + ".expect(\"a non-null Ada access result was null\")"
+                    : access;
         }
 
         @Override

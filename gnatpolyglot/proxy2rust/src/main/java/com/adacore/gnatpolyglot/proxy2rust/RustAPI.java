@@ -17,7 +17,7 @@ import com.adacore.gnatpolyglot.proxy.FunctionTypeExpr;
 import com.adacore.gnatpolyglot.proxy.Module;
 import com.adacore.gnatpolyglot.proxy.Name;
 import com.adacore.gnatpolyglot.proxy.Owner;
-import com.adacore.gnatpolyglot.proxy.Parameter;
+import com.adacore.gnatpolyglot.proxy.PointerTypeExpr;
 import com.adacore.gnatpolyglot.proxy.ProxyContext;
 import com.adacore.gnatpolyglot.proxy.ProxyContext.FunctionMembersEntry;
 import com.adacore.gnatpolyglot.proxy.ReferenceTypeExpr;
@@ -29,6 +29,7 @@ import com.adacore.gnatpolyglot.proxy2rust.codegen.RustGenerator;
 import com.adacore.gnatpolyglot.proxy2rust.codegen.TypenameGenerator;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -36,6 +37,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public class RustAPI extends LanguageAPI {
 
@@ -44,6 +46,7 @@ public class RustAPI extends LanguageAPI {
     private Name projectName;
 
     private final boolean adaExceptions;
+    private final Set<FullyQualifiedName> accessTargets = new HashSet<>();
 
     private final TypenameGenerator typenameGenerator = new TypenameGenerator(this);
     private final ParameterConverter parameterConverter = new ParameterConverter(this);
@@ -208,10 +211,14 @@ public class RustAPI extends LanguageAPI {
     /** Return whether a TypeExpr is supported in the current implementation phase. */
     public boolean isSupported(TypeExpr typeExpr) {
         if (typeExpr.isReference()) return isSupported(typeExpr.referencedType());
-        // A bare pointer (Ada access type) has no representation in the safe API yet: the
-        // safe type-name generators reject it. Report it as unsupported so the whole function
-        // is skipped, rather than letting generation fail partway.
-        if (typeExpr.isPointer()) return false;
+        if (typeExpr.isPointer()) {
+            var target = typeExpr.pointedType();
+            if (context.isStringType(target)) return true;
+            if (target.isArray()) return isSupportedArrayElement(target.elementType());
+            return target.isName()
+                    && context.getTypeDecl(target.getName()) instanceof ClassDecl c
+                    && c.inheritability == ClassDecl.Inheritability.FINAL;
+        }
         // Arrays map to PolyglotArray<E>. A native scalar element is backed by the runtime's
         // PolyglotArrayElement impls; a record element is backed by a generated impl (see
         // recordArrayElements). Both are supported; other element kinds are not.
@@ -261,10 +268,63 @@ public class RustAPI extends LanguageAPI {
     /** Return whether all parameter and return types of a function are supported. */
     public boolean isFunctionSupported(FunctionDecl func) {
         if (!isSupported(func.type.returnType)) return false;
+        if (func.type.returnType.isReference() && accessPointer(func.type.returnType) != null) {
+            return false;
+        }
         for (var param : func.type.parameters) {
             if (!isSupported(param.type)) return false;
         }
         return true;
+    }
+
+    public PointerTypeExpr accessPointer(TypeExpr type) {
+        var inner = type.isReference() ? type.referencedType() : type;
+        return inner instanceof PointerTypeExpr pointer ? pointer : null;
+    }
+
+    public void collectAccessTargets(List<Module> modules) {
+        for (var module : modules) {
+            if (isGnatpolyglotModule(module)) continue;
+            for (var decl : module.declarations) {
+                if (!(decl instanceof FunctionDecl func) || !isFunctionSupported(func)) continue;
+                if (func.role != null && func.role.kind.compareTo(Role.RoleKind.ALLOC) > 0)
+                    continue;
+                Stream.concat(
+                                Stream.of(func.type.returnType),
+                                func.type.parameters.stream().map(p -> p.type))
+                        .map(this::accessPointer)
+                        .filter(p -> p != null && context.isClassType(p.pointedType()))
+                        .map(p -> p.pointedType().getName())
+                        .forEach(accessTargets::add);
+            }
+        }
+    }
+
+    public boolean isAccessTarget(ClassDecl decl) {
+        return accessTargets.contains(decl.name);
+    }
+
+    public String accessOwner(Owner owner) {
+        var variant =
+                switch (owner) {
+                    case UNKNOWN -> "Unknown";
+                    case USER -> "User";
+                    case LIBRARY -> "Library";
+                    case STATIC -> "Static";
+                };
+        return RustGenerator.runtimePath("ada::access::AccessOwner::" + variant);
+    }
+
+    public boolean hasAccessParameters(FunctionDecl func) {
+        return func.type.parameters.stream().anyMatch(p -> accessPointer(p.type) != null);
+    }
+
+    public String accessSafetyDoc(int indent) {
+        return formatDoc(
+                "# Safety\nEach access value must designate a live object for the call.\n"
+                        + "The caller must uphold the target's aliasing requirements and any Ada "
+                        + "retention or deallocation contract.",
+                indent);
     }
 
     // ===== Type name generation =====
@@ -332,10 +392,14 @@ public class RustAPI extends LanguageAPI {
 
     // ===== Function signatures =====
 
-    /** Return whether a function is a class method (has implicit self), i.e. role <= DESTRUCT. */
+    /** Return whether the Rust wrapper can use an implicit receiver. */
     public boolean isMethod(FunctionDecl functionDecl) {
         return functionDecl.role != null
-                && functionDecl.role.kind.compareTo(Role.RoleKind.DESTRUCT) <= 0;
+                && functionDecl.role.kind.compareTo(Role.RoleKind.DESTRUCT) <= 0
+                && !functionDecl.type.parameters.isEmpty()
+                // An access-valued receiver carries ownership independently of
+                // a borrowed Rust record wrapper. Expose it explicitly.
+                && accessPointer(functionDecl.type.parameters.getFirst().type) == null;
     }
 
     /**
@@ -444,14 +508,14 @@ public class RustAPI extends LanguageAPI {
     }
 
     /** Safe parameter name that avoids the Rust keyword "self" in FFI declarations. */
-    private String safeFfiParamName(Name name) {
+    public String rustParameterName(Name name) {
         return name.toLower().equals("self") ? "_self" : name.toLower();
     }
 
     /** Return the comma-separated Rust parameter list for the FFI declaration (all params). */
     public String ffiParameters(FunctionDecl functionDecl) {
         return functionDecl.type.parameters.stream()
-                .map(p -> safeFfiParamName(p.name) + ": " + ffiTypename(p.type))
+                .map(p -> rustParameterName(p.name) + ": " + ffiTypename(p.type))
                 .collect(Collectors.joining(", "));
     }
 
@@ -462,22 +526,17 @@ public class RustAPI extends LanguageAPI {
     public String rustParameters(FunctionDecl functionDecl) {
         return functionDecl.type.parameters.stream()
                 .skip(isMethod(functionDecl) ? 1 : 0)
-                .map(p -> p.name.toLower() + ": " + rustParamType(p.type))
+                .map(p -> rustParameterName(p.name) + ": " + rustParamType(p.type))
                 .collect(Collectors.joining(", "));
     }
 
     // ===== Call argument generation =====
 
-    /** Return the call argument expression for a single parameter. */
-    public String callArg(Parameter p) {
-        return parameterConverter.callArg(p);
-    }
-
     /** Return the comma-separated call arguments for a function (skips self for member methods). */
     public String callArguments(FunctionDecl functionDecl) {
         return functionDecl.type.parameters.stream()
                 .skip(isMethod(functionDecl) ? 1 : 0)
-                .map(this::callArg)
+                .map(p -> parameterConverter.callArg(functionDecl, p))
                 .collect(Collectors.joining(", "));
     }
 
@@ -485,21 +544,65 @@ public class RustAPI extends LanguageAPI {
     public String ffiCallExpr(FunctionDecl func) {
         var rawCall = RustGenerator.ffiCall(func.symbol, callArguments(func));
         return callAndConvert(
+                func,
                 rawCall,
                 value ->
                         returnConverter.wrapReturn(
                                 value, func.type.returnType, func.type.returnOwner));
     }
 
-    /** Check the raw ABI result before any dereference, enum conversion, or ownership transfer. */
-    private String callAndConvert(String rawCall, UnaryOperator<String> convert) {
-        if (!adaExceptions) return convert.apply(rawCall);
-        var checkedCall =
-                RustGenerator.runtimePath("ada::exceptions::capture")
-                        + "(|| "
-                        + rawCall
-                        + ", crate::__GNATPOLYGLOT_ADA_EXCEPTIONS)?";
-        return "::std::result::Result::Ok(" + convert.apply(checkedCall) + ")";
+    /** Indent both single-expression calls and calls with ABI slot setup and writeback. */
+    public String unsafeBody(String body, int indent) {
+        if (!body.contains("\n")) return "unsafe { " + body + " }";
+        var outer = "    ".repeat(indent);
+        var inner = outer + "    ";
+        return "unsafe {\n" + inner + body.replace("\n", "\n" + inner) + "\n" + outer + "}";
+    }
+
+    /** Call the proxy using ABI slots for access parameters passed by reference. */
+    private String callAndConvert(
+            FunctionDecl func, String rawCall, UnaryOperator<String> convert) {
+        var slots =
+                func.type.parameters.stream()
+                        .filter(p -> p.type.isReference() && accessPointer(p.type) != null)
+                        .toList();
+        var call =
+                adaExceptions
+                        ? RustGenerator.runtimePath("ada::exceptions::capture")
+                                + "(|| "
+                                + rawCall
+                                + ", crate::__GNATPOLYGLOT_ADA_EXCEPTIONS)"
+                        : rawCall;
+        var body = new StringBuilder();
+        if (!slots.isEmpty()) {
+            for (var slot : slots) {
+                body.append("let ");
+                if (!slot.type.isConst()) body.append("mut ");
+                body.append(parameterConverter.accessBuffer(slot))
+                        .append(" = ")
+                        .append(parameterConverter.rawAccessArg(func, slot))
+                        .append(";\n");
+            }
+            body.append("let __gnatpolyglot_return = ").append(call).append(";\n");
+            for (var slot : slots) {
+                if (slot.type.isConst()) continue;
+                body.append(RustGenerator.runtimePath("ada::access::AdaAccess::update_slot"))
+                        .append("(")
+                        .append(rustParameterName(slot.name))
+                        .append(", ")
+                        .append(parameterConverter.accessBuffer(slot))
+                        .append(", ")
+                        .append(!accessPointer(slot.type).isConst)
+                        .append(");\n");
+            }
+            call = "__gnatpolyglot_return";
+        }
+        if (adaExceptions) {
+            body.append("::std::result::Result::Ok(").append(convert.apply(call + "?")).append(")");
+        } else {
+            body.append(convert.apply(call));
+        }
+        return body.toString();
     }
 
     // ===== Class (impl) helpers =====
@@ -517,27 +620,22 @@ public class RustAPI extends LanguageAPI {
         if (firstType.isConst()) {
             return RustGenerator.cast(selfPtr, RustGenerator.cVoidPtr(true));
         }
-        if (firstType.isPointer()) {
-            return RustGenerator.cast(selfPtr, RustGenerator.cVoidPtr(false));
-        }
         return selfPtr;
     }
 
     /** Return the full method signature parameter list ("&self" plus any other params). */
     public String methodSignatureParams(FunctionDecl func) {
-        var selfPart = selfParam(func);
         var otherParts = rustParameters(func);
+        if (!isMethod(func)) return otherParts;
+        var selfPart = selfParam(func);
         return otherParts.isEmpty() ? selfPart : selfPart + ", " + otherParts;
     }
 
     /** Return the comma-separated FFI call arguments for a member function (self + others). */
     public String memberCallArguments(FunctionDecl func) {
+        var otherArgs = callArguments(func);
+        if (!isMethod(func)) return otherArgs;
         var selfArg = selfCallArg(func);
-        var otherArgs =
-                func.type.parameters.stream()
-                        .skip(1)
-                        .map(this::callArg)
-                        .collect(Collectors.joining(", "));
         return otherArgs.isEmpty() ? selfArg : selfArg + ", " + otherArgs;
     }
 
@@ -545,6 +643,7 @@ public class RustAPI extends LanguageAPI {
     public String memberFfiCallExpr(FunctionDecl func) {
         var rawCall = RustGenerator.ffiCall(func.symbol, memberCallArguments(func));
         return callAndConvert(
+                func,
                 rawCall,
                 value ->
                         returnConverter.wrapReturn(
@@ -587,6 +686,7 @@ public class RustAPI extends LanguageAPI {
     public String mutAccessorExpr(FunctionDecl getter) {
         var rawCall = RustGenerator.ffiCall(getter.symbol, memberCallArguments(getter));
         return callAndConvert(
+                getter,
                 rawCall,
                 value ->
                         returnConverter.mutAccessorExpr(
@@ -596,6 +696,7 @@ public class RustAPI extends LanguageAPI {
     /** Build the owned wrapper only after Ada has successfully allocated the record. */
     public String allocationExpr(String className, FunctionDecl alloc, String arguments) {
         return callAndConvert(
+                alloc,
                 RustGenerator.ffiCall(alloc.symbol, arguments),
                 value -> RustGenerator.wrapPointer(className, value));
     }
@@ -621,7 +722,7 @@ public class RustAPI extends LanguageAPI {
      * Return whether an alloc function is the clone constructor (first param: const ref to self).
      */
     public boolean isCloneAlloc(FunctionDecl func, ClassDecl classDecl) {
-        if (func.type.parameters.isEmpty()) return false;
+        if (func.type.parameters.size() != 1) return false;
         var first = func.type.parameters.get(0);
         return first.type instanceof ReferenceTypeExpr ref
                 && ref.isConst
@@ -634,6 +735,7 @@ public class RustAPI extends LanguageAPI {
         return members.allocFunctions.stream()
                 .filter(f -> !isCloneAlloc(f, classDecl))
                 .filter(f -> f.role.kind != Role.RoleKind.SHADOW_ALLOC)
+                .filter(this::isFunctionSupported)
                 .collect(Collectors.toList());
     }
 
@@ -654,10 +756,11 @@ public class RustAPI extends LanguageAPI {
      * Return the functions in a module that need an FFI declaration, excluding shadow_alloc
      * functions whose actual C signature has implicit extra parameters not present in the proxy IR.
      * Exception allocators are also excluded: Rust can receive an exception as an error without
-     * constructing Ada exception occurrences. The FFI layer is broader than the safe API, so it
-     * keeps the class lifecycle functions (free/clone/alloc) that the safe API never exposes
-     * directly but that the generated {@code Drop}/{@code Clone}/constructor code still calls. A
-     * function with no safe wrapper just leaves an unused (dead-code-allowed) FFI declaration.
+     * constructing Ada exception occurrences. Callback signatures require their own ABI renderer.
+     * The FFI layer is broader than the safe API, so it keeps the class lifecycle functions
+     * (free/clone/alloc) that the safe API never exposes directly but that the generated {@code
+     * Drop}/{@code Clone}/constructor code still calls. A function with no safe wrapper just leaves
+     * an unused (dead-code-allowed) FFI declaration.
      */
     public List<FunctionDecl> allFfiFunctions(Module module) {
         return module.declarations.stream()
@@ -665,7 +768,17 @@ public class RustAPI extends LanguageAPI {
                 .map(FunctionDecl.class::cast)
                 .filter(f -> f.role == null || f.role.kind != Role.RoleKind.SHADOW_ALLOC)
                 .filter(f -> !context.isException(f.type.returnType))
+                .filter(
+                        f ->
+                                supportsFfiType(f.type.returnType)
+                                        && f.type.parameters.stream()
+                                                .allMatch(p -> supportsFfiType(p.type)))
                 .collect(Collectors.toList());
+    }
+
+    private boolean supportsFfiType(TypeExpr type) {
+        if (type.isReference()) return supportsFfiType(type.referencedType());
+        return !(type instanceof FunctionTypeExpr);
     }
 
     // ===== Record-element arrays =====

@@ -636,8 +636,11 @@ supported.
 Pointers
 ~~~~~~~~
 
-Access values are not exposed as safe Rust wrappers; pointers only appear as
-raw ``*mut``/``*const c_void`` in the internal ``ffi`` layer.
+Desktop bindings support access to concrete records, strings, and supported
+arrays, including mutable access slots for ``out`` and ``in out`` parameters.
+See :ref:`rust-ada-access` for the ownership and lifetime contract. Arrays of
+access values, polymorphic class pointers, and access-to-subprogram values
+remain outside this coverage.
 
 Operators
 ~~~~~~~~~
