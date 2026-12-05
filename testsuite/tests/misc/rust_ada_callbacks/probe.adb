@@ -1,4 +1,5 @@
 with Ada.Exceptions; use Ada.Exceptions;
+with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Unchecked_Conversion;
 with GNATpolyglot.Exceptions; use GNATpolyglot.Exceptions;
 with System.Address_To_Access_Conversions;
@@ -6,6 +7,10 @@ with System.Address_To_Access_Conversions;
 package body Probe is
    package Items is new System.Address_To_Access_Conversions (int);
    Freed : int := 0;
+   Hidden_Error : exception;
+   Hidden_Message : constant String :=
+     "before" & Character'Val (0) & "after" & Character'Val (255);
+   Hidden_Information : Unbounded_String;
 
    type Scalar_Callback is access
      function (Data : Callback_Data; Value : int) return int with Convention => C;
@@ -141,10 +146,27 @@ package body Probe is
       when E : Known_Error =>
          if Exception_Message (E) = "named callback error" then
             return 66;
+         elsif Exception_Message (E) = "" then
+            return 67;
          end if;
-         return 67;
+         return -1;
       when E : others => Raise_Exception (E, Identify'Access); return 0;
    end Catch_Known_Error;
+
+   function Catch_Hidden_Error (Callback : Callback_Data) return int is
+   begin
+      return Invoke (Callback, 8);
+   exception
+      when E : Hidden_Error =>
+         if Exception_Message (E) = Hidden_Message
+           and then Ada.Exceptions.Exception_Information (E) =
+             To_String (Hidden_Information)
+         then
+            return 71;
+         end if;
+         return -1;
+      when E : others => Raise_Exception (E, Identify'Access); return 0;
+   end Catch_Hidden_Error;
 
    function Fail_Known (Unused : Callback_Data; Empty : int) return int is
       pragma Unreferenced (Unused);
@@ -156,6 +178,18 @@ package body Probe is
    exception
       when E : others => Raise_Exception (E, Identify'Access); return 0;
    end Fail_Known;
+
+   function Fail_Hidden (Unused : Callback_Data) return int is
+      pragma Unreferenced (Unused);
+   begin
+      raise Hidden_Error with Hidden_Message;
+   exception
+      when E : others =>
+         Hidden_Information :=
+           To_Unbounded_String (Ada.Exceptions.Exception_Information (E));
+         Raise_Exception (E, Identify'Access);
+         return 0;
+   end Fail_Hidden;
 
    function Known_Alloc return System.Address is
    begin

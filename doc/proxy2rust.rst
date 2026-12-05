@@ -113,15 +113,18 @@ With this option, generated functions, methods, constructors, and field
 accessors return ``Result<T, AdaException>``. Procedures return
 ``Result<(), AdaException>``. The Rust wrapper checks the current thread's
 exception record before converting the return value. It copies the message
-into Rust and releases the saved Ada occurrence.
+into Rust and takes ownership of the saved Ada occurrence. Cloned Rust errors
+share that occurrence. The last owner releases it unless ownership has already
+been passed back to Ada.
 
 The Rust error implements ``std::error::Error``. Its ``kind()`` reports
 ``ConstraintError``, ``ProgramError``, ``StorageError``, or ``TaskingError``
 for predefined exceptions, ``Declared(name)`` for exceptions named in the
 proxy, and ``Unknown`` for unidentified exceptions. Declared names are
 qualified and uppercase, such as ``TEST.BAD_INPUT``. Use ``message()`` to read
-the Ada text. The numeric ``id()`` for a declared exception is specific to
-the proxy build.
+the text up to the first NUL with invalid UTF-8 replaced. The saved occurrence
+retains the original Ada message. The numeric ``id()`` for a declared
+exception is specific to the proxy build.
 
 .. code:: rust
 
@@ -181,10 +184,16 @@ scalars, enumerations, or ``()`` for a procedure.
 
 A closure may return a plain value or ``Result<T, AdaException>``. Use
 ``AdaException::program_error(message)`` to signal a Rust failure. A
-predefined Ada exception can also be returned from a nested Ada call.
-Declared exceptions are reconstructed with their qualified identity when the
-current proxy supplies their constructors. Non-empty messages are copied into
-the Ada occurrence. For an empty message, Ada supplies its default diagnostic.
+Rust-created error uses an Ada constructor. An empty Rust-created message
+uses Ada's default diagnostic.
+
+Returning a captured ``AdaException`` hands its saved occurrence back to Ada.
+Ada can catch the original exception even when the proxy reported its kind as
+``Unknown``. The round trip carries the original message bytes, including an
+empty message or embedded NUL, and the traceback recorded by the Ada runtime.
+If another Rust owner still holds a clone, Ada receives a copy and that owner
+can forward the error again later. Rebuild the Ada proxy library with the
+matching runtime when updating an existing callback binding.
 
 Rust panics that unwind are caught in the trampoline and raised as
 ``Program_Error`` in Ada. With ``panic = "abort"``, a panic terminates the

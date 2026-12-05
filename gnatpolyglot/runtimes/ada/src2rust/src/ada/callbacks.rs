@@ -128,7 +128,7 @@ pub unsafe fn invoke<F, Raw: Default>(
     match result {
         Ok(value) => value,
         Err(error) => {
-            unsafe { record_callback_error(&error, factories) };
+            unsafe { record_callback_error(error, factories) };
             Raw::default()
         }
     }

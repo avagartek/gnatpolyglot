@@ -80,6 +80,15 @@ package GNATpolyglot.Exceptions is
         Free_Exception_Occurence,
         "gnatpolyglot__ada__exceptions__free_exception_occurence");
 
+   function Copy_Exception_Occurrence (Source : System.Address)
+      return System.Address;
+   --  Copy a saved occurrence for a caller that will consume the copy.
+   pragma
+     Export
+       (C,
+        Copy_Exception_Occurrence,
+        "gnatpolyglot__ada__exceptions__copy_exception_occurrence");
+
    function Get_Cstr_Message
      (Addr : System.Address) return Interfaces.C.Strings.chars_ptr;
    pragma

@@ -129,6 +129,19 @@ package body GNATpolyglot.Exceptions is
       Exc_Free (Occurence);
    end Free_Exception_Occurence;
 
+   function Copy_Exception_Occurrence (Source : System.Address)
+      return System.Address
+   is
+      Occurrence : constant Exception_Occurrence_Access := Addr_To_Exc (Source);
+   begin
+      if Occurrence = null then
+         return System.Null_Address;
+      end if;
+      return Exc_To_Addr (Save_Occurrence (Occurrence.all));
+   exception
+      when Storage_Error => return System.Null_Address;
+   end Copy_Exception_Occurrence;
+
    ----------------------
    -- Get_Cstr_Message --
    ----------------------

@@ -63,6 +63,23 @@ fn main() -> Result<(), AdaException> {
     let round_trip = unsafe { probe::twice(|_| probe::fail_known(|_| 0, 0), 1) }.unwrap_err();
     assert_eq!(round_trip.kind(), AdaExceptionKind::Declared("PROBE.KNOWN_ERROR"));
     assert_eq!(round_trip.message(), "named callback error");
+
+    let restored = unsafe { probe::catch_hidden_error(|_| probe::fail_hidden(|_| 0))? };
+    assert_eq!(restored, 71);
+
+    let hidden = unsafe { probe::fail_hidden(|_| 0) }.unwrap_err();
+    assert_eq!(hidden.kind(), AdaExceptionKind::Unknown);
+    assert_eq!(hidden.message(), "before");
+    let shared = hidden.clone();
+    assert_eq!(hidden, shared);
+    // Ada consumes a fresh copy even when the same Rust error is forwarded again.
+    let worker = std::thread::spawn(move || unsafe {
+        probe::catch_hidden_error(|_| Err(shared.clone()))
+    });
+    assert_eq!(worker.join().unwrap()?, 71);
+    assert_eq!(unsafe { probe::catch_hidden_error(|_| Err(hidden.clone()))? }, 71);
+    std::thread::spawn(move || drop(hidden)).join().unwrap();
+
     assert_eq!(unsafe { probe::twice(|i| i + 1, 0)? }, 2);
 
     println!("Ada/Rust callbacks passed");

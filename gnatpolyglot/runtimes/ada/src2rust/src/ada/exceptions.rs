@@ -8,7 +8,9 @@
 use super::arrays::ArrayData;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fmt;
-use std::ptr;
+use std::mem::ManuallyDrop;
+use std::ptr::{self, NonNull};
+use std::sync::Arc;
 
 /// The identity of an exception reported by Ada.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,12 +26,13 @@ pub enum AdaExceptionKind {
     Unknown,
 }
 
-/// A captured Ada exception. Rust owns the message and retains no Ada pointers.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// An Ada error with an owned message and, when captured, its saved occurrence.
+#[derive(Clone)]
 pub struct AdaException {
     id: c_int,
     kind: AdaExceptionKind,
     message: String,
+    occurrence: Option<Arc<SavedOccurrence>>,
 }
 
 impl AdaException {
@@ -39,6 +42,7 @@ impl AdaException {
             id: -3,
             kind: AdaExceptionKind::ProgramError,
             message: message.into(),
+            occurrence: None,
         }
     }
 
@@ -70,6 +74,24 @@ impl AdaException {
         &self.message
     }
 }
+
+impl fmt::Debug for AdaException {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AdaException")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("message", &self.message)
+            .finish()
+    }
+}
+
+impl PartialEq for AdaException {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.kind == other.kind && self.message == other.message
+    }
+}
+
+impl Eq for AdaException {}
 
 impl fmt::Display for AdaException {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -105,11 +127,40 @@ struct Kernel {
 extern "C" {
     fn gnatpolyglot_get_kernel() -> *mut Kernel;
     fn clear_last_exception(kernel: *mut Kernel);
+    fn gnatpolyglot__ada__exceptions__copy_exception_occurrence(
+        source: *mut c_void,
+    ) -> *mut c_void;
+    fn gnatpolyglot__ada__exceptions__free_exception_occurence(occurrence: *mut c_void);
     fn gnatpolyglot__ada__exceptions__create_exception_occurence(kind: c_int) -> *mut c_void;
     fn gnatpolyglot__ada__exceptions__create_exception_occurence_message(
         kind: c_int,
         message: ArrayData,
     ) -> *mut c_void;
+}
+
+struct SavedOccurrence(NonNull<c_void>);
+
+// GNAT's Save_Occurrence detaches the snapshot from the unwinder. The saved
+// occurrence is immutable until released and uses the hosted Ada runtime's
+// thread-safe allocator. Ada only consumes an owned occurrence or a fresh copy.
+unsafe impl Send for SavedOccurrence {}
+unsafe impl Sync for SavedOccurrence {}
+
+impl SavedOccurrence {
+    fn transfer_to_ada(occurrence: Arc<Self>) -> Option<NonNull<c_void>> {
+        match Arc::try_unwrap(occurrence) {
+            Ok(unique) => Some(ManuallyDrop::new(unique).0),
+            Err(shared) => NonNull::new(unsafe {
+                gnatpolyglot__ada__exceptions__copy_exception_occurrence(shared.0.as_ptr())
+            }),
+        }
+    }
+}
+
+impl Drop for SavedOccurrence {
+    fn drop(&mut self) {
+        unsafe { gnatpolyglot__ada__exceptions__free_exception_occurence(self.0.as_ptr()) };
+    }
 }
 
 /// Constructors exported by Ada2Proxy for a declared exception.
@@ -122,7 +173,30 @@ pub struct ExceptionFactory {
 }
 
 /// Leave an occurrence for the Ada upcall handler to consume.
-pub(super) unsafe fn record_callback_error(error: &AdaException, factories: &[ExceptionFactory]) {
+pub(super) unsafe fn record_callback_error(mut error: AdaException, factories: &[ExceptionFactory]) {
+    let original = error.occurrence.take().and_then(SavedOccurrence::transfer_to_ada);
+    let (kind, occurrence) = match original {
+        Some(original) => (error.id, original.as_ptr()),
+        None => unsafe { reconstruct_callback_error(&error, factories) },
+    };
+    let kernel = unsafe { gnatpolyglot_get_kernel() };
+    unsafe {
+        clear_last_exception(kernel);
+        (*kernel).exception = ExceptionInformation {
+            kind,
+            // The Ada upcall takes ownership of the occurrence, which already
+            // contains the message. There is no separate C string to release.
+            message: ptr::null(),
+            occurrence,
+            clear: Some(clear_last_exception),
+        };
+    }
+}
+
+unsafe fn reconstruct_callback_error(
+    error: &AdaException,
+    factories: &[ExceptionFactory],
+) -> (c_int, *mut c_void) {
     let factory = match error.kind {
         AdaExceptionKind::Declared(name) => factories.iter().find(|factory| factory.name == name),
         _ => None,
@@ -153,27 +227,17 @@ pub(super) unsafe fn record_callback_error(error: &AdaException, factories: &[Ex
         kind = -3;
         occurrence = unsafe { gnatpolyglot__ada__exceptions__create_exception_occurence(kind) };
     }
-    let kernel = unsafe { gnatpolyglot_get_kernel() };
-    unsafe {
-        clear_last_exception(kernel);
-        (*kernel).exception = ExceptionInformation {
-            kind,
-            // The Ada upcall takes ownership of the occurrence, which already
-            // contains the message. There is no separate C string to release.
-            message: ptr::null(),
-            occurrence,
-            clear: Some(clear_last_exception),
-        };
-    }
+    (kind, occurrence)
 }
 
 /// Calls one proxy entry point and captures its recorded exception, if any.
 ///
 /// # Safety
-/// The linked library must use GNATpolyglot's thread-local kernel ABI. The
-/// closure must invoke a single guarded proxy call on the current thread and
-/// return its raw C ABI value. Even on failure, the raw value must be a valid
-/// `T`. Convert it into references or owning wrappers only after success.
+/// The linked library must use GNATpolyglot's Ada exception kernel ABI. Its
+/// clear function must release the message even after the saved occurrence
+/// has been detached. The closure must invoke a single guarded proxy call
+/// on the current thread and return a valid raw C ABI value even on failure.
+/// Convert it into references or owning wrappers only after success.
 #[doc(hidden)]
 pub unsafe fn capture<T: Copy>(
     call: impl FnOnce() -> T,
@@ -191,21 +255,27 @@ pub unsafe fn capture<T: Copy>(
 
     let value = call();
     let exception = unsafe { (*kernel).exception };
-    if exception.occurrence.is_null() {
+    let Some(occurrence) = NonNull::new(exception.occurrence) else {
         return Ok(value);
-    }
+    };
 
     let id = exception.kind;
     let clear = exception.clear.expect("missing Ada exception cleanup function");
     let message = if exception.message.is_null() {
         String::new()
     } else {
-        // The clear callback frees both this C string and the Ada occurrence.
+        // Copy the C string before the clear callback releases it.
         unsafe { CStr::from_ptr(exception.message) }
             .to_string_lossy()
             .into_owned()
     };
-    unsafe { clear(kernel) };
+    let occurrence = Some(Arc::new(SavedOccurrence(occurrence)));
+    unsafe {
+        // Detach the saved occurrence before clearing the kernel, as in the
+        // C++ and Java backends. Rust now owns the occurrence.
+        (*kernel).exception.occurrence = ptr::null_mut();
+        clear(kernel);
+    }
 
     let kind = match id {
         -4 => AdaExceptionKind::ConstraintError,
@@ -218,5 +288,5 @@ pub unsafe fn capture<T: Copy>(
             .map(|&(_, name)| AdaExceptionKind::Declared(name))
             .unwrap_or(AdaExceptionKind::Unknown),
     };
-    Err(AdaException { id, kind, message })
+    Err(AdaException { id, kind, message, occurrence })
 }

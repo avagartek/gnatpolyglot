@@ -87,7 +87,9 @@ proxy = {
                 parameter("data", reference(string))], integer),
             function("catch_program_error", with_scalar, integer),
             function("catch_known_error", with_scalar, integer),
+            function("catch_hidden_error", with_scalar, integer),
             function("fail_known", with_scalar + [parameter("empty", integer)], integer),
+            function("fail_hidden", with_scalar, integer),
             function("unsupported_return", [parameter("callback", signature([], string))], void),
         ],
     }],
@@ -140,6 +142,9 @@ aggregate library project Probe_Agg is
    for Interfaces use ("probe.ads", "gnatpolyglot.ads", "gnatpolyglot-ada.ads",
       "gnatpolyglot-ada-arrays.ads", "gnatpolyglot-ada-arrays-native.ads",
       "gnatpolyglot-ada-strings.ads", "gnatpolyglot-exceptions.ads");
+   package Binder is
+      for Default_Switches ("Ada") use ("-E");
+   end Binder;
 end Probe_Agg;
 ''')
 run(["gprbuild", "-q", "-p", "-P", "probe_agg.gpr"], pipe=True)

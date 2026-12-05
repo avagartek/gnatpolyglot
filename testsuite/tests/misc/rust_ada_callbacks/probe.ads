@@ -33,8 +33,12 @@ package Probe is
      with Export, Convention => C, External_Name => "probe_catch_program_error";
    function Catch_Known_Error (Callback : Callback_Data) return int
      with Export, Convention => C, External_Name => "probe_catch_known_error";
+   function Catch_Hidden_Error (Callback : Callback_Data) return int
+     with Export, Convention => C, External_Name => "probe_catch_hidden_error";
    function Fail_Known (Unused : Callback_Data; Empty : int) return int
      with Export, Convention => C, External_Name => "probe_fail_known";
+   function Fail_Hidden (Unused : Callback_Data) return int
+     with Export, Convention => C, External_Name => "probe_fail_hidden";
    function Known_Alloc return System.Address
      with Export, Convention => C, External_Name => "probe_known_alloc";
    function Known_Alloc_Message (Msg : Polyglot_String) return System.Address
