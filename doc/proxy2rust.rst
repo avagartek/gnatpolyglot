@@ -147,6 +147,52 @@ argument or other state before raising, those changes persist.
 
 Omitting the option preserves the existing generated function signatures.
 
+.. _rust-ada-callbacks:
+
+Callbacks
+~~~~~~~~~
+
+Desktop bindings accept Rust ``FnMut`` closures for supported Ada
+access-to-subprogram parameters. A closure may borrow local Rust state or be
+passed by mutable reference. Ada must invoke it on the calling thread before
+the proxy call returns. Generated functions that accept a callback are
+``unsafe`` because Ada controls when the callback is invoked.
+
+For example, an Ada ``Twice`` function that invokes its callback twice can
+update Rust state:
+
+.. code:: rust
+
+   let mut calls = 0;
+   // Twice finishes using the callback before returning.
+   let value = unsafe {
+       pkg::twice(|n| {
+           calls += 1;
+           n + 1
+       }, 10)
+   }?;
+   assert_eq!((value, calls), (12, 2));
+
+Callbacks can take scalar and enumeration values or borrowed records, arrays,
+and strings. A scalar ``out`` or ``in out`` parameter arrives as
+``&mut MaybeUninit<T>``. Write an ``out`` value before returning successfully.
+Reading one requires knowing that Ada initialized it. Callback results are
+scalars, enumerations, or ``()`` for a procedure.
+
+A closure may return a plain value or ``Result<T, AdaException>``. Use
+``AdaException::program_error(message)`` to signal a Rust failure. A
+predefined Ada exception can also be returned from a nested Ada call.
+Declared exceptions are reconstructed with their qualified identity when the
+current proxy supplies their constructors. Non-empty messages are copied into
+the Ada occurrence. For an empty message, Ada supplies its default diagnostic.
+
+Rust panics that unwind are caught in the trampoline and raised as
+``Program_Error`` in Ada. With ``panic = "abort"``, a panic terminates the
+process. Ada can handle callback failures normally. If an exception
+propagates out of the Ada call, the Rust wrapper returns an ``Err``.
+Callback-taking wrappers return ``Result`` even when
+``--ada-exceptions`` is omitted.
+
 Types
 -----
 

@@ -38,7 +38,11 @@ public class TypenameGenerator {
 
     /** FFI declaration type name for a TypeExpr. */
     public String ffiTypename(TypeExpr typeExpr) {
-        return new FfiTypenameWorker().apply(typeExpr);
+        return ffiTypename(typeExpr, api.adaExceptions());
+    }
+
+    public String ffiTypename(TypeExpr typeExpr, boolean adaAbi) {
+        return new FfiTypenameWorker(adaAbi).apply(typeExpr);
     }
 
     // ===== Shared helpers =====
@@ -266,6 +270,12 @@ public class TypenameGenerator {
 
     private class FfiTypenameWorker implements RustTypeWorker<String> {
 
+        private final boolean adaAbi;
+
+        FfiTypenameWorker(boolean adaAbi) {
+            this.adaAbi = adaAbi;
+        }
+
         @Override
         public ProxyContext getContext() {
             return api.getContext();
@@ -280,7 +290,7 @@ public class TypenameGenerator {
         public String boolType(TypeExpr type) {
             // Ada2Proxy passes by-value booleans as C ints. Explicit C exports
             // using the existing profiles may use C bool instead.
-            return api.adaExceptions() ? "::std::ffi::c_int" : nativeTypename(type);
+            return adaAbi ? "::std::ffi::c_int" : nativeTypename(type);
         }
 
         @Override
@@ -313,6 +323,11 @@ public class TypenameGenerator {
                 return arrayType(type);
             }
             return RustGenerator.cVoidPtr(false);
+        }
+
+        @Override
+        public String functionType(TypeExpr type) {
+            return RustGenerator.runtimePath("ada::callbacks::CallbackData");
         }
 
         @Override

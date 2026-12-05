@@ -5,8 +5,10 @@
 
 //! Errors recorded by an Ada2Proxy exception handler.
 
+use super::arrays::ArrayData;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fmt;
+use std::ptr;
 
 /// The identity of an exception reported by Ada.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,6 +33,15 @@ pub struct AdaException {
 }
 
 impl AdaException {
+    /// Create a `Program_Error` to report from a Rust callback.
+    pub fn program_error(message: impl Into<String>) -> Self {
+        Self {
+            id: -3,
+            kind: AdaExceptionKind::ProgramError,
+            message: message.into(),
+        }
+    }
+
     /// The proxy's numeric identifier. Zero is reserved for unidentified exceptions.
     /// Identifiers of declared exceptions are specific to the proxy build.
     pub fn id(&self) -> c_int {
@@ -93,6 +104,67 @@ struct Kernel {
 
 extern "C" {
     fn gnatpolyglot_get_kernel() -> *mut Kernel;
+    fn clear_last_exception(kernel: *mut Kernel);
+    fn gnatpolyglot__ada__exceptions__create_exception_occurence(kind: c_int) -> *mut c_void;
+    fn gnatpolyglot__ada__exceptions__create_exception_occurence_message(
+        kind: c_int,
+        message: ArrayData,
+    ) -> *mut c_void;
+}
+
+/// Constructors exported by Ada2Proxy for a declared exception.
+#[doc(hidden)]
+pub struct ExceptionFactory {
+    pub id: c_int,
+    pub name: &'static str,
+    pub create: unsafe extern "C" fn() -> *mut c_void,
+    pub create_with_message: unsafe extern "C" fn(ArrayData) -> *mut c_void,
+}
+
+/// Leave an occurrence for the Ada upcall handler to consume.
+pub(super) unsafe fn record_callback_error(error: &AdaException, factories: &[ExceptionFactory]) {
+    let factory = match error.kind {
+        AdaExceptionKind::Declared(name) => factories.iter().find(|factory| factory.name == name),
+        _ => None,
+    };
+    let mut kind = match error.kind {
+        AdaExceptionKind::Declared(_) => factory.map_or(0, |factory| factory.id),
+        _ => error.id,
+    };
+    let message = error.message.as_bytes();
+    // These Ada constructors copy the message into the occurrence. The C ABI
+    // descriptor can therefore borrow the Rust string for just this call.
+    let descriptor = ArrayData {
+        begin: 1,
+        end: message.len().min(c_int::MAX as usize) as c_int,
+        data: message.as_ptr().cast_mut().cast(),
+    };
+    let mut occurrence = unsafe {
+        match (factory, message.is_empty()) {
+            (Some(factory), true) => (factory.create)(),
+            (Some(factory), false) => (factory.create_with_message)(descriptor),
+            (None, true) => gnatpolyglot__ada__exceptions__create_exception_occurence(kind),
+            (None, false) => {
+                gnatpolyglot__ada__exceptions__create_exception_occurence_message(kind, descriptor)
+            }
+        }
+    };
+    if occurrence.is_null() {
+        kind = -3;
+        occurrence = unsafe { gnatpolyglot__ada__exceptions__create_exception_occurence(kind) };
+    }
+    let kernel = unsafe { gnatpolyglot_get_kernel() };
+    unsafe {
+        clear_last_exception(kernel);
+        (*kernel).exception = ExceptionInformation {
+            kind,
+            // The Ada upcall takes ownership of the occurrence, which already
+            // contains the message. There is no separate C string to release.
+            message: ptr::null(),
+            occurrence,
+            clear: Some(clear_last_exception),
+        };
+    }
 }
 
 /// Calls one proxy entry point and captures its recorded exception, if any.

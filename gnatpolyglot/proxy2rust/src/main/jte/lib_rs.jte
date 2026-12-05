@@ -15,6 +15,7 @@ Template file to generate the root lib.rs for a Rust binding crate.
     var userModules = proxy.modules.stream()
             .filter(m -> !api.isGnatpolyglotModule(m))
             .toList();
+    var hasCallbacks = api.hasBoundCallbacks(userModules);
 }
 
 @if (embedded)
@@ -26,13 +27,40 @@ Template file to generate the root lib.rs for a Rust binding crate.
 // namespaces: a `use <crate>::ada::arrays::PolyglotArray;` then needs no further mention of Ada.
 pub use gnatpolyglot_runtime::ada;
 @endif
-@if (api.adaExceptions())
+@if (api.adaExceptions() || hasCallbacks)
 
 // Match the IDs emitted by the Ada2Proxy exception handler for this proxy.
 #[allow(dead_code)]
 const __GNATPOLYGLOT_ADA_EXCEPTIONS: &[(::std::ffi::c_int, &str)] = &[
 @for (var exception : api.exceptionDeclarations(userModules))
     (${exception.enumValue}, "${api.adaExceptionName(exception)}"),
+@endfor
+];
+@endif
+
+@if (hasCallbacks)
+!{ var factories = api.exceptionFactories(userModules); }
+@if (!factories.isEmpty())
+extern "C" {
+@for (int i = 0; i < factories.size(); i++)
+!{ var factory = factories.get(i); }
+    #[link_name = "${factory.create()}"]
+    fn __gnatpolyglot_exception_${i}() -> *mut ::std::ffi::c_void;
+    #[link_name = "${factory.createWithMessage()}"]
+    fn __gnatpolyglot_exception_message_${i}(message: ada::arrays::ArrayData)
+        -> *mut ::std::ffi::c_void;
+@endfor
+}
+@endif
+const __GNATPOLYGLOT_EXCEPTION_FACTORIES: &[ada::exceptions::ExceptionFactory] = &[
+@for (int i = 0; i < factories.size(); i++)
+!{ var exception = factories.get(i).declaration(); }
+    ada::exceptions::ExceptionFactory {
+        id: ${exception.enumValue},
+        name: "${api.adaExceptionName(exception)}",
+        create: __gnatpolyglot_exception_${i},
+        create_with_message: __gnatpolyglot_exception_message_${i},
+    },
 @endfor
 ];
 @endif

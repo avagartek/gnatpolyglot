@@ -6,6 +6,7 @@
 package com.adacore.gnatpolyglot.proxy2rust.codegen;
 
 import com.adacore.gnatpolyglot.proxy.FunctionDecl;
+import com.adacore.gnatpolyglot.proxy.FunctionTypeExpr;
 import com.adacore.gnatpolyglot.proxy.Owner;
 import com.adacore.gnatpolyglot.proxy.Parameter;
 import com.adacore.gnatpolyglot.proxy.ProxyContext;
@@ -24,13 +25,20 @@ public class ParameterConverter {
 
     /** Return the FFI call argument expression for the given parameter. */
     public String callArg(FunctionDecl function, Parameter p) {
+        if (p.type instanceof FunctionTypeExpr) {
+            return CallbackGenerator.dataName(p);
+        }
         if (api.accessPointer(p.type) != null) {
             if (p.type.isReference()) {
                 return (p.type.isConst() ? "&" : "&mut ") + accessBuffer(p);
             }
             return rawAccessArg(function, p);
         }
-        return new CallArgWorker(api.rustParameterName(p.name)).apply(p.type);
+        return toAbi(api.rustParameterName(p.name), p.type, api.handlesAdaErrors(function));
+    }
+
+    public String toAbi(String name, TypeExpr type, boolean adaAbi) {
+        return new CallArgWorker(name, adaAbi).apply(type);
     }
 
     public String accessBuffer(Parameter p) {
@@ -70,9 +78,11 @@ public class ParameterConverter {
     private class CallArgWorker implements RustTypeWorker<String> {
 
         private final String name;
+        private final boolean adaAbi;
 
-        CallArgWorker(String name) {
+        CallArgWorker(String name, boolean adaAbi) {
             this.name = name;
+            this.adaAbi = adaAbi;
         }
 
         @Override
@@ -87,7 +97,7 @@ public class ParameterConverter {
 
         @Override
         public String boolType(TypeExpr type) {
-            return api.adaExceptions() ? "::std::ffi::c_int::from(" + name + ")" : name;
+            return adaAbi ? "::std::ffi::c_int::from(" + name + ")" : name;
         }
 
         @Override

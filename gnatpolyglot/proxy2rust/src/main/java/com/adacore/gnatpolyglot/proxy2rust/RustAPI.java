@@ -23,6 +23,7 @@ import com.adacore.gnatpolyglot.proxy.ProxyContext.FunctionMembersEntry;
 import com.adacore.gnatpolyglot.proxy.ReferenceTypeExpr;
 import com.adacore.gnatpolyglot.proxy.Role;
 import com.adacore.gnatpolyglot.proxy.TypeExpr;
+import com.adacore.gnatpolyglot.proxy2rust.codegen.CallbackGenerator;
 import com.adacore.gnatpolyglot.proxy2rust.codegen.ParameterConverter;
 import com.adacore.gnatpolyglot.proxy2rust.codegen.ReturnConverter;
 import com.adacore.gnatpolyglot.proxy2rust.codegen.RustGenerator;
@@ -51,6 +52,8 @@ public class RustAPI extends LanguageAPI {
     private final TypenameGenerator typenameGenerator = new TypenameGenerator(this);
     private final ParameterConverter parameterConverter = new ParameterConverter(this);
     private final ReturnConverter returnConverter = new ReturnConverter(this);
+    private final CallbackGenerator callbacks =
+            new CallbackGenerator(this, typenameGenerator, parameterConverter, returnConverter);
 
     public RustAPI(ProxyContext context, Name projectName) {
         this(context, projectName, false);
@@ -64,6 +67,10 @@ public class RustAPI extends LanguageAPI {
 
     public boolean adaExceptions() {
         return adaExceptions;
+    }
+
+    public CallbackGenerator callbacks() {
+        return callbacks;
     }
 
     /** Collect the exception IDs used by Ada2Proxy, independent of the Rust module names. */
@@ -80,6 +87,41 @@ public class RustAPI extends LanguageAPI {
                 .map(Name::toLower)
                 .collect(Collectors.joining("."))
                 .toUpperCase(Locale.ROOT);
+    }
+
+    public record ExceptionFactory(
+            ExceptionDecl declaration, String create, String createWithMessage) {}
+
+    public List<ExceptionFactory> exceptionFactories(List<Module> modules) {
+        var result = new ArrayList<ExceptionFactory>();
+        for (var exception : exceptionDeclarations(modules)) {
+            var members = context.getMembers(exception.name.asTypeExpr());
+            if (members == null) continue;
+            var create =
+                    members.allocFunctions.stream()
+                            .filter(f -> f.type.parameters.isEmpty())
+                            .findFirst();
+            var withMessage =
+                    members.allocFunctions.stream()
+                            .filter(
+                                    f -> {
+                                        var parameters = f.type.parameters;
+                                        return parameters.size() == 1
+                                                && parameters.getFirst().type.isReference()
+                                                && context.isStringType(
+                                                        parameters
+                                                                .getFirst()
+                                                                .type
+                                                                .referencedType());
+                                    })
+                            .findFirst();
+            if (create.isPresent() && withMessage.isPresent()) {
+                result.add(
+                        new ExceptionFactory(
+                                exception, create.get().symbol, withMessage.get().symbol));
+            }
+        }
+        return result;
     }
 
     public Name getProjectName() {
@@ -272,6 +314,9 @@ public class RustAPI extends LanguageAPI {
             return false;
         }
         for (var param : func.type.parameters) {
+            if (param.type instanceof FunctionTypeExpr cb
+                    && (func.role == null || func.role.kind == Role.RoleKind.METHOD)
+                    && callbacks.isSupported(cb)) continue;
             if (!isSupported(param.type)) return false;
         }
         return true;
@@ -319,12 +364,44 @@ public class RustAPI extends LanguageAPI {
         return func.type.parameters.stream().anyMatch(p -> accessPointer(p.type) != null);
     }
 
-    public String accessSafetyDoc(int indent) {
-        return formatDoc(
-                "# Safety\nEach access value must designate a live object for the call.\n"
-                        + "The caller must uphold the target's aliasing requirements and any Ada "
-                        + "retention or deallocation contract.",
-                indent);
+    public boolean hasCallbackParameters(FunctionDecl func) {
+        return func.type.parameters.stream().anyMatch(p -> p.type instanceof FunctionTypeExpr);
+    }
+
+    public boolean hasBoundCallbacks(List<Module> modules) {
+        return modules.stream()
+                .flatMap(module -> module.declarations.stream())
+                .filter(FunctionDecl.class::isInstance)
+                .map(FunctionDecl.class::cast)
+                .anyMatch(f -> hasCallbackParameters(f) && isFunctionSupported(f));
+    }
+
+    public boolean handlesAdaErrors(FunctionDecl func) {
+        return adaExceptions || hasCallbackParameters(func);
+    }
+
+    public boolean hasUnsafeParameters(FunctionDecl func) {
+        return hasAccessParameters(func) || hasCallbackParameters(func);
+    }
+
+    public String callSafetyDoc(FunctionDecl func, int indent) {
+        var doc = new StringBuilder("# Safety");
+        if (hasAccessParameters(func)) {
+            doc.append(
+                    "\n"
+                        + "Each access value must designate a live object for the call.\n"
+                        + "The caller must uphold the target's aliasing requirements and any Ada"
+                        + " retention or deallocation contract.");
+        }
+        if (hasCallbackParameters(func)) {
+            doc.append(
+                    "\n"
+                        + "Ada must invoke callbacks on this thread within the proxy call.\n"
+                        + "Mutable callback arguments must be valid, exclusive slots. An Ada out"
+                        + " parameter must be initialized before the callback returns"
+                        + " successfully.");
+        }
+        return formatDoc(doc.toString(), indent);
     }
 
     // ===== Type name generation =====
@@ -399,7 +476,8 @@ public class RustAPI extends LanguageAPI {
                 && !functionDecl.type.parameters.isEmpty()
                 // An access-valued receiver carries ownership independently of
                 // a borrowed Rust record wrapper. Expose it explicitly.
-                && accessPointer(functionDecl.type.parameters.getFirst().type) == null;
+                && accessPointer(functionDecl.type.parameters.getFirst().type) == null
+                && !(functionDecl.type.parameters.getFirst().type instanceof FunctionTypeExpr);
     }
 
     /**
@@ -487,13 +565,18 @@ public class RustAPI extends LanguageAPI {
 
     /** Return the Rust return-type suffix for the safe wrapper. */
     public String rustReturnTypeSuffix(FunctionDecl functionDecl) {
-        if (!adaExceptions && returnsVoid(functionDecl.type)) return "";
+        if (!handlesAdaErrors(functionDecl) && returnsVoid(functionDecl.type)) return "";
         return returnTypeSuffix(
-                rustReturnType(functionDecl.type.returnType, functionDecl.type.returnOwner));
+                rustReturnType(functionDecl.type.returnType, functionDecl.type.returnOwner),
+                handlesAdaErrors(functionDecl));
     }
 
     public String returnTypeSuffix(String type) {
-        if (!adaExceptions) return " -> " + type;
+        return returnTypeSuffix(type, adaExceptions);
+    }
+
+    private String returnTypeSuffix(String type, boolean fallible) {
+        if (!fallible) return " -> " + type;
         return " -> ::std::result::Result<"
                 + type
                 + ", "
@@ -504,7 +587,9 @@ public class RustAPI extends LanguageAPI {
     /** Return the Rust return-type suffix for the FFI declaration. */
     public String ffiReturnTypeSuffix(FunctionDecl functionDecl) {
         if (returnsVoid(functionDecl.type)) return "";
-        return " -> " + ffiTypename(functionDecl.type.returnType);
+        return " -> "
+                + typenameGenerator.ffiTypename(
+                        functionDecl.type.returnType, handlesAdaErrors(functionDecl));
     }
 
     /** Safe parameter name that avoids the Rust keyword "self" in FFI declarations. */
@@ -515,7 +600,12 @@ public class RustAPI extends LanguageAPI {
     /** Return the comma-separated Rust parameter list for the FFI declaration (all params). */
     public String ffiParameters(FunctionDecl functionDecl) {
         return functionDecl.type.parameters.stream()
-                .map(p -> rustParameterName(p.name) + ": " + ffiTypename(p.type))
+                .map(
+                        p ->
+                                rustParameterName(p.name)
+                                        + ": "
+                                        + typenameGenerator.ffiTypename(
+                                                p.type, handlesAdaErrors(functionDecl)))
                 .collect(Collectors.joining(", "));
     }
 
@@ -526,7 +616,13 @@ public class RustAPI extends LanguageAPI {
     public String rustParameters(FunctionDecl functionDecl) {
         return functionDecl.type.parameters.stream()
                 .skip(isMethod(functionDecl) ? 1 : 0)
-                .map(p -> rustParameterName(p.name) + ": " + rustParamType(p.type))
+                .map(
+                        p ->
+                                rustParameterName(p.name)
+                                        + ": "
+                                        + (p.type instanceof FunctionTypeExpr
+                                                ? callbacks.closureType(functionDecl, p)
+                                                : rustParamType(p.type)))
                 .collect(Collectors.joining(", "));
     }
 
@@ -548,7 +644,10 @@ public class RustAPI extends LanguageAPI {
                 rawCall,
                 value ->
                         returnConverter.wrapReturn(
-                                value, func.type.returnType, func.type.returnOwner));
+                                value,
+                                func.type.returnType,
+                                func.type.returnOwner,
+                                handlesAdaErrors(func)));
     }
 
     /** Indent both single-expression calls and calls with ABI slot setup and writeback. */
@@ -566,14 +665,15 @@ public class RustAPI extends LanguageAPI {
                 func.type.parameters.stream()
                         .filter(p -> p.type.isReference() && accessPointer(p.type) != null)
                         .toList();
+        var capture = handlesAdaErrors(func);
         var call =
-                adaExceptions
+                capture
                         ? RustGenerator.runtimePath("ada::exceptions::capture")
                                 + "(|| "
                                 + rawCall
                                 + ", crate::__GNATPOLYGLOT_ADA_EXCEPTIONS)"
                         : rawCall;
-        var body = new StringBuilder();
+        var body = new StringBuilder(callbacks.prepare(func));
         if (!slots.isEmpty()) {
             for (var slot : slots) {
                 body.append("let ");
@@ -597,7 +697,7 @@ public class RustAPI extends LanguageAPI {
             }
             call = "__gnatpolyglot_return";
         }
-        if (adaExceptions) {
+        if (capture) {
             body.append("::std::result::Result::Ok(").append(convert.apply(call + "?")).append(")");
         } else {
             body.append(convert.apply(call));
@@ -647,7 +747,10 @@ public class RustAPI extends LanguageAPI {
                 rawCall,
                 value ->
                         returnConverter.wrapReturn(
-                                value, func.type.returnType, func.type.returnOwner));
+                                value,
+                                func.type.returnType,
+                                func.type.returnOwner,
+                                handlesAdaErrors(func)));
     }
 
     // ===== Mutable field accessors =====
@@ -756,11 +859,11 @@ public class RustAPI extends LanguageAPI {
      * Return the functions in a module that need an FFI declaration, excluding shadow_alloc
      * functions whose actual C signature has implicit extra parameters not present in the proxy IR.
      * Exception allocators are also excluded: Rust can receive an exception as an error without
-     * constructing Ada exception occurrences. Callback signatures require their own ABI renderer.
-     * The FFI layer is broader than the safe API, so it keeps the class lifecycle functions
-     * (free/clone/alloc) that the safe API never exposes directly but that the generated {@code
-     * Drop}/{@code Clone}/constructor code still calls. A function with no safe wrapper just leaves
-     * an unused (dead-code-allowed) FFI declaration.
+     * constructing Ada exception occurrences through this module. Only supported callback
+     * signatures need a declaration. The FFI layer is broader than the safe API, so it keeps the
+     * class lifecycle functions (free/clone/alloc) that the safe API never exposes directly but
+     * that the generated {@code Drop}/{@code Clone}/constructor code still calls. A function with
+     * no safe wrapper just leaves an unused (dead-code-allowed) FFI declaration.
      */
     public List<FunctionDecl> allFfiFunctions(Module module) {
         return module.declarations.stream()
@@ -770,9 +873,11 @@ public class RustAPI extends LanguageAPI {
                 .filter(f -> !context.isException(f.type.returnType))
                 .filter(
                         f ->
-                                supportsFfiType(f.type.returnType)
-                                        && f.type.parameters.stream()
-                                                .allMatch(p -> supportsFfiType(p.type)))
+                                hasCallbackParameters(f)
+                                        ? isFunctionSupported(f)
+                                        : supportsFfiType(f.type.returnType)
+                                                && f.type.parameters.stream()
+                                                        .allMatch(p -> supportsFfiType(p.type)))
                 .collect(Collectors.toList());
     }
 

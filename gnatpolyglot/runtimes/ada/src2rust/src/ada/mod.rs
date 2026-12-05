@@ -9,5 +9,6 @@
 
 pub mod access;
 pub mod arrays;
+pub mod callbacks;
 pub mod exceptions;
 pub mod strings;

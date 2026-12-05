@@ -25,18 +25,20 @@ public class ReturnConverter {
      * Return the safe return expression wrapping {@code rawCall} according to the return type and
      * ownership.
      */
-    public String wrapReturn(String rawCall, TypeExpr returnType, Owner owner) {
-        return new WrapReturnWorker(rawCall, owner).apply(returnType);
+    public String wrapReturn(String rawCall, TypeExpr returnType, Owner owner, boolean adaAbi) {
+        return new WrapReturnWorker(rawCall, owner, adaAbi).apply(returnType);
     }
 
     private class WrapReturnWorker implements RustTypeWorker<String> {
 
         private final String rawCall;
         private final Owner owner;
+        private final boolean adaAbi;
 
-        WrapReturnWorker(String rawCall, Owner owner) {
+        WrapReturnWorker(String rawCall, Owner owner, boolean adaAbi) {
             this.rawCall = rawCall;
             this.owner = owner;
+            this.adaAbi = adaAbi;
         }
 
         @Override
@@ -51,7 +53,7 @@ public class ReturnConverter {
 
         @Override
         public String boolType(TypeExpr type) {
-            return api.adaExceptions() ? rawCall + " != 0" : rawCall;
+            return adaAbi ? rawCall + " != 0" : rawCall;
         }
 
         @Override

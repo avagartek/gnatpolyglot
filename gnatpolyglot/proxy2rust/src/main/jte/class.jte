@@ -33,12 +33,12 @@ impl ${className} {
 @for (int allocIdx = 0; allocIdx < regularAllocs.size(); allocIdx++)
 !{
     var allocFunc = regularAllocs.get(allocIdx);
-    var takesAccess = api.hasAccessParameters(allocFunc);
+    var needsUnsafe = api.hasUnsafeParameters(allocFunc);
 }
-@if (takesAccess)
-    ${api.accessSafetyDoc(1)}
+@if (needsUnsafe)
+    ${api.callSafetyDoc(allocFunc, 1)}
 @endif
-    pub ${takesAccess ? "unsafe " : ""}fn ${api.rustConstructorName(allocFunc, allocIdx)}(${api.rustParameters(allocFunc)})
+    pub ${needsUnsafe ? "unsafe " : ""}fn ${api.rustConstructorName(allocFunc, allocIdx)}(${api.rustParameters(allocFunc)})
         ${api.returnTypeSuffix(className)} {
         ${api.unsafeBody(api.allocationExpr(className, allocFunc, api.callArguments(allocFunc)), 2)}
     }
@@ -46,12 +46,12 @@ impl ${className} {
 @endfor
 
 @for (var memberFunc : supportedMembers)
-!{ var takesAccess = api.hasAccessParameters(memberFunc); }
-@if (takesAccess)
-    ${api.accessSafetyDoc(1)}
+!{ var needsUnsafe = api.hasUnsafeParameters(memberFunc); }
+@if (needsUnsafe)
+    ${api.callSafetyDoc(memberFunc, 1)}
 @endif
-    pub ${takesAccess ? "unsafe " : ""}fn ${api.rustFunctionName(memberFunc)}(${api.methodSignatureParams(memberFunc)})
-        ${api.rustReturnTypeSuffix(memberFunc)} {
+    pub ${needsUnsafe ? "unsafe " : ""}fn ${api.rustFunctionName(memberFunc)}${api.callbacks().generics(memberFunc)}(${api.methodSignatureParams(memberFunc)})
+        ${api.rustReturnTypeSuffix(memberFunc)}${api.callbacks().bounds(memberFunc, 1)} {
         ${api.unsafeBody(api.memberFfiCallExpr(memberFunc), 2)}
     }
 
